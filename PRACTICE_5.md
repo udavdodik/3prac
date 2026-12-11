@@ -233,4 +233,7 @@ git push -u origin release
 | `No such file or directory` для `/out/...deb` | каталог `/out` должен существовать в образе (создаётся в Dockerfile) |
 | `curl: (7) Failed to connect` | Nexus не поднят: `docker ps`, `docker logs nexus` |
 | `syspulse: command not found` после установки | в контейнер попал старый `Packages` — перезапустить Nexus/обновить индексы |
+| `PSSecurityException: UnauthorizedAccess` | политика выполнения PowerShell на раннере — `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
+| job висит в `queued` | раннер не запущен — `run.cmd` в `C:\Users\Nikita\actions-runner` |
+| `ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD` | не заведены GitHub Secrets (шаг 2) |
 | `bash: $'\r': command not found` | CRLF в скрипте — за это отвечает `.gitattributes` (`*.sh text eol=lf`) |
