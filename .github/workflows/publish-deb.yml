@@ -1,0 +1,122 @@
+name: Build & Publish syspulse .deb to Nexus (APT)
+
+# Практика №5: сборка .deb -> публикация в Nexus (hosted APT) -> установка через apt.
+# Раннер — self-hosted (база Практики №3). Все Linux-операции выполняются
+# в Docker-контейнерах, поэтому пайплайн одинаково работает на Windows- и Linux-раннере.
+
+on:
+  push:
+    branches: [ "release" ]
+  workflow_dispatch:
+
+env:
+  PKG_NAME: syspulse
+  APT_DIST: stable
+  APT_COMPONENT: main
+  NEXUS_REPO: syspulse
+  NEXUS_PORT: "8081"
+  ARCH: amd64
+
+jobs:
+  build-publish-verify:
+    name: build -> package -> publish -> verify
+    runs-on: self-hosted
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ── 1. BUILD + PACKAGE ──────────────────────────────────────────
+      - name: Build static binary and package .deb
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "==> Сборка статического бинарника linux/amd64 и упаковка в .deb"
+          docker build -f syspulse/Dockerfile -t "syspulse-pkg:${{ github.run_id }}" .
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Extract .deb from build image
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $cid = docker create "syspulse-pkg:${{ github.run_id }}"
+          docker cp "${cid}:/out/." dist/
+          docker rm $cid | Out-Null
+          $deb = Get-ChildItem dist\*.deb | Select-Object -First 1
+          if (-not $deb) { Write-Host "ERROR: .deb не собран"; exit 1 }
+          Write-Host ("==> Собран пакет: " + $deb.Name + " (" + $deb.Length + " bytes)")
+
+      - name: Show package metadata (dpkg-deb --info)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          docker run --rm "syspulse-pkg:${{ github.run_id }}" sh -c 'dpkg-deb --info /out/*.deb'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # ── 2. PUBLISH ───────────────────────────────────────────────────
+      - name: Publish .deb to Nexus (hosted APT)
+        shell: powershell
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Публиковать без секретов нельзя - иначе получим невнятный 401 от Nexus.
+          if (-not $env:NEXUS_HOST -or -not $env:NEXUS_USER -or -not $env:NEXUS_PASSWORD) {
+            Write-Host "ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD."
+            Write-Host "       Settings -> Secrets and variables -> Actions -> New repository secret"
+            exit 1
+          }
+          $deb = Get-ChildItem dist\*.deb | Select-Object -First 1
+          $url = "http://$($env:NEXUS_HOST):${{ env.NEXUS_PORT }}/repository/${{ env.NEXUS_REPO }}/"
+          Write-Host "==> Публикация $($deb.Name) в Nexus APT: $url"
+          # Учётные данные приходят только из GitHub Secrets и не попадают в лог:
+          # в echo-строку шага подставляется лишь $env:NEXUS_USER, само значение маскируется GitHub.
+          curl.exe --fail --silent --show-error `
+            --user "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)" `
+            -H "Content-Type: application/vnd.debian.binary-package" `
+            --data-binary "@$($deb.FullName)" `
+            $url
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host "==> Пакет опубликован в Nexus"
+
+      # ── 3. VERIFY ────────────────────────────────────────────────────
+      - name: Verify install via apt in clean ubuntu:22.04
+        shell: powershell
+        env:
+          NEXUS_APT_HOST: ${{ vars.NEXUS_APT_HOST || 'host.docker.internal' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $script = (Get-Content scripts\verify-install.sh -Raw -Encoding UTF8) -replace "`r`n", "`n"
+          $tmp = Join-Path $env:RUNNER_TEMP "verify-install.sh"
+          [System.IO.File]::WriteAllText($tmp, $script, (New-Object System.Text.UTF8Encoding($false)))
+          $cid = docker create `
+            -e "NEXUS_APT_HOST=$($env:NEXUS_APT_HOST)" `
+            -e "NEXUS_REPO=${{ env.NEXUS_REPO }}" `
+            -e "NEXUS_PORT=${{ env.NEXUS_PORT }}" `
+            -e "APT_DIST=${{ env.APT_DIST }}" `
+            -e "APT_COMPONENT=${{ env.APT_COMPONENT }}" `
+            ubuntu:22.04 bash /tmp/verify-install.sh
+          docker cp $tmp "${cid}:/tmp/verify-install.sh"
+          if (Test-Path scripts\apt-key\syspulse-apt.gpg.asc) {
+            docker cp scripts\apt-key\syspulse-apt.gpg.asc "${cid}:/tmp/syspulse-apt.gpg.asc"
+            Write-Host "==> В контейнер передан GPG-ключ репозитория (подключение по signed-by)"
+          }
+          docker start -a $cid
+          $code = docker inspect -f '{{.State.ExitCode}}' $cid
+          docker rm $cid | Out-Null
+          if ($code -ne 0) { Write-Host "==> Верификация провалилась (exit code $code)"; exit 1 }
+          Write-Host "==> Верификация пройдена: syspulse установлен из Nexus и работает"
+
+      # ── 4. ARTIFACT ──────────────────────────────────────────────────
+      - name: Save .deb as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: syspulse-deb
+          path: dist/*.deb
+          retention-days: 7
