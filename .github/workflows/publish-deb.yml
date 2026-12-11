@@ -31,18 +31,22 @@ jobs:
       - name: Build static binary and package .deb
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
+          # docker пишет прогресс сборки в stderr - не превращаем это в ошибку шага,
+          # результат проверяем по $LASTEXITCODE.
+          $ErrorActionPreference = 'Continue'
           Write-Host "==> Сборка статического бинарника linux/amd64 и упаковка в .deb"
-          docker build -f syspulse/Dockerfile -t "syspulse-pkg:${{ github.run_id }}" .
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          docker build --progress=plain -f syspulse/Dockerfile -t "syspulse-pkg:${{ github.run_id }}" .
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: docker build завершился с кодом $LASTEXITCODE"; exit 1 }
 
       - name: Extract .deb from build image
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $cid = docker create "syspulse-pkg:${{ github.run_id }}"
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось создать контейнер из образа"; exit 1 }
           docker cp "${cid}:/out/." dist/
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось забрать .deb из образа"; exit 1 }
           docker rm $cid | Out-Null
           $deb = Get-ChildItem dist\*.deb | Select-Object -First 1
           if (-not $deb) { Write-Host "ERROR: .deb не собран"; exit 1 }
@@ -51,7 +55,7 @@ jobs:
       - name: Show package metadata (dpkg-deb --info)
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           docker run --rm "syspulse-pkg:${{ github.run_id }}" sh -c 'dpkg-deb --info /out/*.deb'
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -63,7 +67,7 @@ jobs:
           NEXUS_USER: ${{ secrets.NEXUS_USER }}
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           # Публиковать без секретов нельзя - иначе получим невнятный 401 от Nexus.
           if (-not $env:NEXUS_HOST -or -not $env:NEXUS_USER -or -not $env:NEXUS_PASSWORD) {
             Write-Host "ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD."
@@ -80,7 +84,7 @@ jobs:
             -H "Content-Type: application/vnd.debian.binary-package" `
             --data-binary "@$($deb.FullName)" `
             $url
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: публикация в Nexus не удалась (код $LASTEXITCODE)"; exit 1 }
           Write-Host "==> Пакет опубликован в Nexus"
 
       # ── 3. VERIFY ────────────────────────────────────────────────────
@@ -89,7 +93,7 @@ jobs:
         env:
           NEXUS_APT_HOST: ${{ vars.NEXUS_APT_HOST || 'host.docker.internal' }}
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $script = (Get-Content scripts\verify-install.sh -Raw -Encoding UTF8) -replace "`r`n", "`n"
           $tmp = Join-Path $env:RUNNER_TEMP "verify-install.sh"
@@ -101,6 +105,7 @@ jobs:
             -e "APT_DIST=${{ env.APT_DIST }}" `
             -e "APT_COMPONENT=${{ env.APT_COMPONENT }}" `
             ubuntu:22.04 bash /tmp/verify-install.sh
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось создать контейнер ubuntu:22.04"; exit 1 }
           docker cp $tmp "${cid}:/tmp/verify-install.sh"
           if (Test-Path scripts\apt-key\syspulse-apt.gpg.asc) {
             docker cp scripts\apt-key\syspulse-apt.gpg.asc "${cid}:/tmp/syspulse-apt.gpg.asc"
