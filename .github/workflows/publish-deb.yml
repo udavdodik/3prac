@@ -34,6 +34,7 @@ jobs:
           # docker пишет прогресс сборки в stderr - не превращаем это в ошибку шага,
           # результат проверяем по $LASTEXITCODE.
           $ErrorActionPreference = 'Continue'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           Write-Host "==> Сборка статического бинарника linux/amd64 и упаковка в .deb"
           docker build --progress=plain -f syspulse/Dockerfile -t "syspulse-pkg:${{ github.run_id }}" .
           if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: docker build завершился с кодом $LASTEXITCODE"; exit 1 }
@@ -42,6 +43,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $cid = docker create "syspulse-pkg:${{ github.run_id }}"
           if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось создать контейнер из образа"; exit 1 }
@@ -56,6 +58,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           docker run --rm "syspulse-pkg:${{ github.run_id }}" sh -c 'dpkg-deb --info /out/*.deb'
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -68,6 +71,7 @@ jobs:
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Continue'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           # Публиковать без секретов нельзя - иначе получим невнятный 401 от Nexus.
           if (-not $env:NEXUS_HOST -or -not $env:NEXUS_USER -or -not $env:NEXUS_PASSWORD) {
             Write-Host "ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD."

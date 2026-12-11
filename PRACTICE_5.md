@@ -23,6 +23,10 @@
 | Подключение репозитория по `signed-by` (бонус) | ✅ подпись проверяется apt |
 | Идемпотентность повторного прогона | ✅ повторная публикация той же версии проходит |
 
+Пайплайн прогнан и на настоящем self-hosted раннере: шаги *build*, *package* и проверка метаданных
+проходят зелёными, шаг *publish* останавливается с понятным сообщением, пока не заведены
+GitHub Secrets (шаг 2).
+
 ---
 
 ## 2. Что добавлено в репозиторий
@@ -47,6 +51,23 @@ scripts/
 ---
 
 ## 3. Как запустить
+
+### Шаг 0. Поднять self-hosted раннер
+
+Раннер из Практики №3 установлен, но **не зарегистрирован как служба Windows** — после перезагрузки
+или закрытия окна он не стартует сам, и job'ы висят в статусе `queued`:
+
+```powershell
+cd C:\Users\Nikita\actions-runner
+.\run.cmd
+```
+
+Для Windows-раннера обязательна политика выполнения PowerShell, иначе раннер не сможет выполнить
+свой временный `.ps1` и любой шаг упадёт с `PSSecurityException: UnauthorizedAccess`:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
+```
 
 ### Шаг 1. Поднять и настроить Nexus
 
@@ -158,6 +179,13 @@ git push -u origin release
    работоспособен на Linux-раннере.
 8. **Сборка в Docker, а не через `actions/setup-go`.** Раннеру не нужен установленный Go,
    а сборка воспроизводима. `dpkg-deb` тоже берётся из контейнера.
+9. **Политика выполнения PowerShell.** На Windows-раннере по умолчанию
+   `LocalMachine ExecutionPolicy = Restricted`, из-за чего раннер не может выполнить свой
+   временный `.ps1` — шаг падает мгновенно с `PSSecurityException: UnauthorizedAccess`.
+   Лечится `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`.
+10. **stderr от `docker`/`curl`.** В Windows PowerShell вывод нативной команды в stderr при
+    `$ErrorActionPreference = 'Stop'` превращается в `NativeCommandError` и роняет шаг.
+    Поэтому в шагах стоит `Continue`, а результат проверяется по `$LASTEXITCODE`.
 
 ---
 
