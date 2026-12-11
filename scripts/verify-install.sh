@@ -24,7 +24,9 @@ echo "==> Подключение внутреннего APT-репозитори
 if [ -f /tmp/syspulse-apt.gpg.asc ]; then
   apt-get install -y --no-install-recommends gpgv
   mkdir -p /etc/apt/keyrings
-  cp /tmp/syspulse-apt.gpg.asc /etc/apt/keyrings/syspulse.asc
+  # git может отдать файл ключа с CRLF (autocrlf=true) - тогда armored-блок не разбирается
+  # и apt получает NO_PUBKEY. Вычищаем CR перед установкой ключа.
+  tr -d '\r' < /tmp/syspulse-apt.gpg.asc > /etc/apt/keyrings/syspulse.asc
   echo "deb [signed-by=/etc/apt/keyrings/syspulse.asc] http://${NEXUS_APT_HOST}:${NEXUS_PORT}/repository/${NEXUS_REPO}/ ${APT_DIST} ${APT_COMPONENT}" \
     > /etc/apt/sources.list.d/syspulse.list
   echo "    (репозиторий подключён по GPG-подписи, signed-by)"

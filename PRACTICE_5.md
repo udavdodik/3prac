@@ -191,6 +191,10 @@ git push -u origin release
     PowerShell считает разделителями строк, — и скрипт падает с `TerminatorExpectedAtEndOfString`.
     Поэтому текст в `run:`-блоках оставлен **только ASCII**; русский вывод приходит из
     контейнера (`scripts/verify-install.sh`) как корректный UTF-8.
+12. **CRLF в GPG-ключе.** При `core.autocrlf=true` git отдаёт `*.asc` с CRLF, и GPG такой файл
+    не читает («no valid OpenPGP data found»), а apt получает `NO_PUBKEY`. Поэтому в
+    `.gitattributes` закреплено `*.asc text eol=lf`, а в `verify-install.sh` ключ дополнительно
+    чистится через `tr -d '\r'` — на случай другого окружения.
 
 ---
 
@@ -242,4 +246,5 @@ git push -u origin release
 | job висит в `queued` | раннер не запущен — `run.cmd` в `C:\Users\Nikita\actions-runner` |
 | `ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD` | не заведены GitHub Secrets (шаг 2) |
 | `TerminatorExpectedAtEndOfString` в шаге | в `run:`-блоке есть кириллица — Windows PowerShell 5.1 читает .ps1 без BOM как ANSI (см. п. 11 раздела 5) |
+| `NO_PUBKEY` при `apt-get update` | GPG-ключ пришёл с CRLF — нужен `*.asc text eol=lf` в `.gitattributes` (п. 12 раздела 5) |
 | `bash: $'\r': command not found` | CRLF в скрипте — за это отвечает `.gitattributes` (`*.sh text eol=lf`) |
