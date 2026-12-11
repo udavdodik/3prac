@@ -186,6 +186,11 @@ git push -u origin release
 10. **stderr от `docker`/`curl`.** В Windows PowerShell вывод нативной команды в stderr при
     `$ErrorActionPreference = 'Stop'` превращается в `NativeCommandError` и роняет шаг.
     Поэтому в шагах стоит `Continue`, а результат проверяется по `$LASTEXITCODE`.
+11. **Кириллица в `run:`-блоках.** Раннер пишет временный `.ps1` без BOM, а Windows PowerShell 5.1
+    читает такой файл в ANSI (CP1251). Кириллица превращается в «умные» кавычки, которые
+    PowerShell считает разделителями строк, — и скрипт падает с `TerminatorExpectedAtEndOfString`.
+    Поэтому текст в `run:`-блоках оставлен **только ASCII**; русский вывод приходит из
+    контейнера (`scripts/verify-install.sh`) как корректный UTF-8.
 
 ---
 
@@ -236,4 +241,5 @@ git push -u origin release
 | `PSSecurityException: UnauthorizedAccess` | политика выполнения PowerShell на раннере — `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
 | job висит в `queued` | раннер не запущен — `run.cmd` в `C:\Users\Nikita\actions-runner` |
 | `ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD` | не заведены GitHub Secrets (шаг 2) |
+| `TerminatorExpectedAtEndOfString` в шаге | в `run:`-блоке есть кириллица — Windows PowerShell 5.1 читает .ps1 без BOM как ANSI (см. п. 11 раздела 5) |
 | `bash: $'\r': command not found` | CRLF в скрипте — за это отвечает `.gitattributes` (`*.sh text eol=lf`) |

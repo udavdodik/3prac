@@ -3,6 +3,10 @@ name: Build & Publish syspulse .deb to Nexus (APT)
 # Практика №5: сборка .deb -> публикация в Nexus (hosted APT) -> установка через apt.
 # Раннер — self-hosted (база Практики №3). Все Linux-операции выполняются
 # в Docker-контейнерах, поэтому пайплайн одинаково работает на Windows- и Linux-раннере.
+#
+# ВАЖНО: текст в run:-блоках только ASCII. Раннер пишет временный .ps1 без BOM,
+# а Windows PowerShell 5.1 читает такой файл в ANSI (CP1251): кириллица превращается
+# в "умные" кавычки, которые PowerShell считает разделителями строк, и скрипт не парсится.
 
 on:
   push:
@@ -31,34 +35,31 @@ jobs:
       - name: Build static binary and package .deb
         shell: powershell
         run: |
-          # docker пишет прогресс сборки в stderr - не превращаем это в ошибку шага,
-          # результат проверяем по $LASTEXITCODE.
+          # docker writes build progress to stderr - do not turn it into a step error,
+          # check the result via $LASTEXITCODE instead.
           $ErrorActionPreference = 'Continue'
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          Write-Host "==> Сборка статического бинарника linux/amd64 и упаковка в .deb"
+          Write-Host "==> Building static linux/amd64 binary and packaging it into .deb"
           docker build --progress=plain -f syspulse/Dockerfile -t "syspulse-pkg:${{ github.run_id }}" .
-          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: docker build завершился с кодом $LASTEXITCODE"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: docker build failed with exit code $LASTEXITCODE"; exit 1 }
 
       - name: Extract .deb from build image
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $cid = docker create "syspulse-pkg:${{ github.run_id }}"
-          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось создать контейнер из образа"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: cannot create container from image"; exit 1 }
           docker cp "${cid}:/out/." dist/
-          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось забрать .deb из образа"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: cannot copy .deb out of the image"; exit 1 }
           docker rm $cid | Out-Null
           $deb = Get-ChildItem dist\*.deb | Select-Object -First 1
-          if (-not $deb) { Write-Host "ERROR: .deb не собран"; exit 1 }
-          Write-Host ("==> Собран пакет: " + $deb.Name + " (" + $deb.Length + " bytes)")
+          if (-not $deb) { Write-Host "ERROR: no .deb was produced"; exit 1 }
+          Write-Host ("==> Package built: " + $deb.Name + " (" + $deb.Length + " bytes)")
 
       - name: Show package metadata (dpkg-deb --info)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           docker run --rm "syspulse-pkg:${{ github.run_id }}" sh -c 'dpkg-deb --info /out/*.deb'
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -71,25 +72,24 @@ jobs:
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Continue'
-          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          # Публиковать без секретов нельзя - иначе получим невнятный 401 от Nexus.
+          # Publishing without secrets is pointless - we would only get a vague 401 from Nexus.
           if (-not $env:NEXUS_HOST -or -not $env:NEXUS_USER -or -not $env:NEXUS_PASSWORD) {
-            Write-Host "ERROR: не заданы секреты NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD."
+            Write-Host "ERROR: secrets NEXUS_HOST / NEXUS_USER / NEXUS_PASSWORD are not set."
             Write-Host "       Settings -> Secrets and variables -> Actions -> New repository secret"
             exit 1
           }
           $deb = Get-ChildItem dist\*.deb | Select-Object -First 1
           $url = "http://$($env:NEXUS_HOST):${{ env.NEXUS_PORT }}/repository/${{ env.NEXUS_REPO }}/"
-          Write-Host "==> Публикация $($deb.Name) в Nexus APT: $url"
-          # Учётные данные приходят только из GitHub Secrets и не попадают в лог:
-          # в echo-строку шага подставляется лишь $env:NEXUS_USER, само значение маскируется GitHub.
+          Write-Host "==> Publishing $($deb.Name) to Nexus APT: $url"
+          # Credentials come from GitHub Secrets only and never reach the log:
+          # the echoed command shows just $env:NEXUS_USER, the value itself is masked by GitHub.
           curl.exe --fail --silent --show-error `
             --user "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)" `
             -H "Content-Type: application/vnd.debian.binary-package" `
             --data-binary "@$($deb.FullName)" `
             $url
-          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: публикация в Nexus не удалась (код $LASTEXITCODE)"; exit 1 }
-          Write-Host "==> Пакет опубликован в Nexus"
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: publishing to Nexus failed with exit code $LASTEXITCODE"; exit 1 }
+          Write-Host "==> Package published to Nexus"
 
       # ── 3. VERIFY ────────────────────────────────────────────────────
       - name: Verify install via apt in clean ubuntu:22.04
@@ -109,17 +109,17 @@ jobs:
             -e "APT_DIST=${{ env.APT_DIST }}" `
             -e "APT_COMPONENT=${{ env.APT_COMPONENT }}" `
             ubuntu:22.04 bash /tmp/verify-install.sh
-          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: не удалось создать контейнер ubuntu:22.04"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: cannot create ubuntu:22.04 container"; exit 1 }
           docker cp $tmp "${cid}:/tmp/verify-install.sh"
           if (Test-Path scripts\apt-key\syspulse-apt.gpg.asc) {
             docker cp scripts\apt-key\syspulse-apt.gpg.asc "${cid}:/tmp/syspulse-apt.gpg.asc"
-            Write-Host "==> В контейнер передан GPG-ключ репозитория (подключение по signed-by)"
+            Write-Host "==> GPG key of the repository was copied into the container (signed-by mode)"
           }
           docker start -a $cid
           $code = docker inspect -f '{{.State.ExitCode}}' $cid
           docker rm $cid | Out-Null
-          if ($code -ne 0) { Write-Host "==> Верификация провалилась (exit code $code)"; exit 1 }
-          Write-Host "==> Верификация пройдена: syspulse установлен из Nexus и работает"
+          if ($code -ne 0) { Write-Host "==> Verification failed (exit code $code)"; exit 1 }
+          Write-Host "==> Verification passed: syspulse was installed from Nexus and runs correctly"
 
       # ── 4. ARTIFACT ──────────────────────────────────────────────────
       - name: Save .deb as artifact
